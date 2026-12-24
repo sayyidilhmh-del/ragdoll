@@ -1,11 +1,12 @@
 -- ==========================================
--- DEFEAT RAGDOLLS FOR POWERS! - V6 (CLEAN)
+-- DEFEAT RAGDOLLS FOR POWERS! - V6 (30s FARM / 15s LOOT)
 -- ==========================================
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local CoreGui = game:GetService("CoreGui")
+local VirtualUser = game:GetService("VirtualUser")
 
 local LocalPlayer = Players.LocalPlayer
 local Remotes = ReplicatedStorage:WaitForChild("Remotes")
@@ -21,8 +22,21 @@ local Ui = require(ClientFolder:WaitForChild("Ui"))
 getgenv().AutoFarm = false
 getgenv().AutoSkill = false
 getgenv().AutoCollect = false
+getgenv().AntiAFK = true
 
+-- Konfigurasi Siklus Waktu
+local FARM_DURATION = 30
+local LOOT_MAX_DURATION = 15
+
+-- State Machine ("FARM" | "LOOT")
+local currentPhase = "FARM"
 local currentTarget = nil
+local pendingCoins = {} -- { id = number, at = Vector3?, landAt = number }
+local pendingGems = {}  -- { id = number, at = Vector3?, landAt = number }
+
+local function hasPendingLoot()
+    return (#pendingCoins > 0) or (#pendingGems > 0)
+end
 
 -- ==========================================
 -- 1. CARI RAGDOLL TERDEKAT (TANPA BRING/SUMMON)
@@ -53,10 +67,56 @@ local function getNearestRagdoll()
 end
 
 -- ==========================================
--- 2. AUTO FARM: KARAKTER PINDAH KE RAGDOLL + FISTS.PRESS()
+-- 2. STATE MACHINE CONTROLLER (30s FARM / 15s LOOT)
+-- ==========================================
+task.spawn(function()
+    while task.wait(0.2) do
+        -- Jika AutoFarm atau AutoCollect salah satunya mati, kunci ke mode masing-masing
+        if not getgenv().AutoCollect then
+            currentPhase = "FARM"
+            continue
+        end
+        if not getgenv().AutoFarm then
+            currentPhase = "LOOT"
+            continue
+        end
+
+        -- FASE 1: FARMING (30 DETIK)
+        currentPhase = "FARM"
+        local farmStart = os.clock()
+        while (os.clock() - farmStart) < FARM_DURATION do
+            if not (getgenv().AutoFarm and getgenv().AutoCollect) then break end
+            task.wait(0.25)
+        end
+
+        if not (getgenv().AutoFarm and getgenv().AutoCollect) then continue end
+
+        -- FASE 2: LOOTING (MAKSIMAL 15 DETIK, LANGSUNG KELUAR JIKA KOIN HABIS)
+        if hasPendingLoot() then
+            currentPhase = "LOOT"
+            currentTarget = nil
+            local lootStart = os.clock()
+
+            while (os.clock() - lootStart) < LOOT_MAX_DURATION do
+                if not (getgenv().AutoFarm and getgenv().AutoCollect) then break end
+                if not hasPendingLoot() then
+                    -- Kurang dari 15 detik dan semua koin/gem sudah habis -> langsung kembali farming
+                    break
+                end
+                task.wait(0.1)
+            end
+
+            -- Setelah 15 detik (baik masih sisa maupun sudah habis) -> paksa kembali ke FARM 30 detik
+            currentPhase = "FARM"
+        end
+    end
+end)
+
+-- ==========================================
+-- 3. AUTO FARM: MOVEMENT + FISTS.PRESS() (AKTIF SAAT FASE FARM)
 -- ==========================================
 RunService.Heartbeat:Connect(function()
-    if not getgenv().AutoFarm then
+    if not getgenv().AutoFarm or currentPhase ~= "FARM" then
         currentTarget = nil
         return
     end
@@ -88,13 +148,12 @@ end)
 
 task.spawn(function()
     while task.wait(0.15) do
-        if not getgenv().AutoFarm then continue end
+        if not getgenv().AutoFarm or currentPhase ~= "FARM" then continue end
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         if not (hum and hum.Health > 0) then continue end
 
         if currentTarget then
-            -- Panggil fungsi punch bawaan game (animasi, hitbox, dan remote M1Hits otomatis berjalan)
             pcall(FistsModule.Press)
             task.wait(0.05)
             pcall(FistsModule.Release)
@@ -103,17 +162,18 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- 3. AUTO SKILL (UNIVERSAL VIA CLIENT.UI.PRESSSLOT)
+-- 4. AUTO SKILL (UNIVERSAL VIA CLIENT.UI.PRESSSLOT)
 -- ==========================================
 task.spawn(function()
     while task.wait(0.35) do
-        if not getgenv().AutoSkill then continue end
+        if not getgenv().AutoSkill or currentPhase ~= "FARM" then continue end
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         if not (hum and hum.Health > 0) then continue end
 
         if currentTarget or getNearestRagdoll() then
             for slot = 1, 3 do
+                if currentPhase ~= "FARM" then break end
                 task.spawn(function()
                     pcall(function()
                         Ui.PressSlot(slot, true)
@@ -128,63 +188,110 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- 4. AUTO COLLECT (COIN & GEM)
+-- 5. AUTO COLLECT QUEUE & WORKER (AKTIF SAAT FASE LOOT)
 -- ==========================================
 if not getgenv()._RagdollCollectV6 then
     getgenv()._RagdollCollectV6 = true
     ProgressRemote.OnClientEvent:Connect(function(eventType, data)
         if not getgenv().AutoCollect or type(data) ~= "table" then return end
+        local now = workspace:GetServerTimeNow()
 
         if eventType == "Drop" and type(data.coins) == "table" then
-            local now = workspace:GetServerTimeNow()
-            local claimIds = {}
-            local maxWait = 0
-            local dropPos = nil
-
             for _, coin in ipairs(data.coins) do
                 if type(coin.id) == "number" then
-                    table.insert(claimIds, coin.id)
-                    if typeof(coin.at) == "Vector3" then
-                        dropPos = coin.at
-                    end
-                    if type(coin.landAt) == "number" then
-                        local diff = coin.landAt - now
-                        if diff > maxWait then maxWait = diff end
-                    end
+                    table.insert(pendingCoins, {
+                        id = coin.id,
+                        at = (typeof(coin.at) == "Vector3") and coin.at or nil,
+                        landAt = (type(coin.landAt) == "number") and coin.landAt or (now + 0.15)
+                    })
                 end
             end
-
-            if #claimIds > 0 then
-                task.delay(math.clamp(maxWait + 0.05, 0.1, 2.0), function()
-                    if not getgenv().AutoCollect then return end
-                    local char = LocalPlayer.Character
-                    local root = char and char:FindFirstChild("HumanoidRootPart")
-                    if root and dropPos and (root.Position - dropPos).Magnitude > 12 then
-                        local oldCF = root.CFrame
-                        root.CFrame = CFrame.new(dropPos + Vector3.new(0, 2, 0))
-                        task.wait(0.05)
-                        RequestRemote:FireServer("Claim", claimIds)
-                        root.CFrame = oldCF
-                    else
-                        RequestRemote:FireServer("Claim", claimIds)
-                    end
-                end)
-            end
-
         elseif eventType == "GemDrop" and type(data.id) == "number" then
-            local now = workspace:GetServerTimeNow()
-            local waitTime = (type(data.landAt) == "number") and math.clamp((data.landAt - now) + 0.05, 0.1, 2.0) or 0.4
-            task.delay(waitTime, function()
-                if getgenv().AutoCollect then
-                    RequestRemote:FireServer("ClaimGem", data.id)
-                end
-            end)
+            local gemPos = (typeof(data.at) == "Vector3" and data.at) or (typeof(data.pos) == "Vector3" and data.pos) or nil
+            table.insert(pendingGems, {
+                id = data.id,
+                at = gemPos,
+                landAt = (type(data.landAt) == "number") and data.landAt or (now + 0.25)
+            })
         end
     end)
 end
 
+local function moveAndClaim(targetPos, claimFn)
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+
+    if typeof(targetPos) == "Vector3" and (root.Position - targetPos).Magnitude > 10 then
+        root.CFrame = CFrame.new(targetPos + Vector3.new(0, 2, 0))
+        root.AssemblyLinearVelocity = Vector3.zero
+        task.wait(0.08)
+    end
+    pcall(claimFn)
+    task.wait(0.04)
+end
+
+task.spawn(function()
+    while task.wait(0.1) do
+        if not getgenv().AutoCollect or currentPhase ~= "LOOT" then continue end
+        if not hasPendingLoot() then continue end
+
+        local now = workspace:GetServerTimeNow()
+
+        -- 1. Proses antrean Coin (dikelompokkan per radius 14 stud)
+        if #pendingCoins > 0 then
+            local first = table.remove(pendingCoins, 1)
+            if first.landAt > now then
+                task.wait(math.clamp(first.landAt - now + 0.05, 0.05, 1.5))
+            end
+
+            local batchIds = { first.id }
+            local anchorPos = first.at
+
+            if anchorPos then
+                for i = #pendingCoins, 1, -1 do
+                    local item = pendingCoins[i]
+                    if item.at and (item.at - anchorPos).Magnitude <= 14 then
+                        table.remove(pendingCoins, i)
+                        table.insert(batchIds, item.id)
+                    end
+                end
+            end
+
+            moveAndClaim(anchorPos, function()
+                RequestRemote:FireServer("Claim", batchIds)
+            end)
+
+        -- 2. Proses antrean Gem
+        elseif #pendingGems > 0 then
+            local gem = table.remove(pendingGems, 1)
+            if gem.landAt > now then
+                task.wait(math.clamp(gem.landAt - now + 0.05, 0.05, 1.5))
+            end
+
+            moveAndClaim(gem.at, function()
+                RequestRemote:FireServer("ClaimGem", gem.id)
+            end)
+        end
+    end
+end)
+
 -- ==========================================
--- 5. MONOCHROME MOBILE UI
+-- 6. ANTI-AFK (PREVENT 20-MINUTE IDLE KICK)
+-- ==========================================
+if not getgenv()._RagdollAntiAFKV6 then
+    getgenv()._RagdollAntiAFKV6 = true
+    LocalPlayer.Idled:Connect(function()
+        if not getgenv().AntiAFK then return end
+        pcall(function()
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton2(Vector2.new())
+        end)
+    end)
+end
+
+-- ==========================================
+-- 7. MONOCHROME MOBILE UI
 -- ==========================================
 local targetParent = (gethui and gethui()) or CoreGui
 local existing = targetParent:FindFirstChild("RagdollMonochromeUI")
@@ -196,9 +303,12 @@ ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 ScreenGui.Parent = targetParent
 
+local EXPANDED_SIZE = UDim2.fromOffset(230, 245)
+local MINIMIZED_SIZE = UDim2.fromOffset(230, 34)
+
 local MainFrame = Instance.new("Frame")
 MainFrame.Name = "MainFrame"
-MainFrame.Size = UDim2.fromOffset(230, 195)
+MainFrame.Size = EXPANDED_SIZE
 MainFrame.Position = UDim2.new(0.5, -115, 0.25, 0)
 MainFrame.BackgroundColor3 = Color3.fromRGB(14, 14, 16)
 MainFrame.BorderSizePixel = 0
@@ -349,6 +459,10 @@ local function createToggle(labelText, envKey)
 
     Row.MouseButton1Click:Connect(function()
         getgenv()[envKey] = not getgenv()[envKey]
+        if envKey == "AutoCollect" and not getgenv()[envKey] then
+            table.clear(pendingCoins)
+            table.clear(pendingGems)
+        end
         updateVisual(getgenv()[envKey])
     end)
 end
@@ -356,6 +470,7 @@ end
 createToggle("AUTO FARM (TP + M1)", "AutoFarm")
 createToggle("AUTO SKILL (MOVE 1-3)", "AutoSkill")
 createToggle("AUTO COLLECT", "AutoCollect")
+createToggle("ANTI AFK", "AntiAFK")
 
 local minimized = false
 MinBtn.MouseButton1Click:Connect(function()
@@ -363,7 +478,7 @@ MinBtn.MouseButton1Click:Connect(function()
     Content.Visible = not minimized
     HeaderCover.Visible = not minimized
     MinBtn.Text = minimized and "+" or "-"
-    local targetSize = minimized and UDim2.fromOffset(230, 34) or UDim2.fromOffset(230, 195)
+    local targetSize = minimized and MINIMIZED_SIZE or EXPANDED_SIZE
     TweenService:Create(MainFrame, TweenInfo.new(0.2, Enum.EasingStyle.Quad), { Size = targetSize }):Play()
 end)
 
@@ -371,5 +486,8 @@ CloseBtn.MouseButton1Click:Connect(function()
     getgenv().AutoFarm = false
     getgenv().AutoSkill = false
     getgenv().AutoCollect = false
+    getgenv().AntiAFK = false
+    table.clear(pendingCoins)
+    table.clear(pendingGems)
     ScreenGui:Destroy()
 end)
