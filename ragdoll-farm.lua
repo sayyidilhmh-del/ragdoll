@@ -1,5 +1,5 @@
 -- ==========================================
--- DEFEAT RAGDOLLS FOR POWERS! - V7 (AUTO-SWAP + FARM + LOOT)
+-- DEFEAT RAGDOLLS FOR POWERS! - V7 (SETLOADOUT SWAP)
 -- ==========================================
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -48,7 +48,6 @@ local function getOwnedPowers()
     local owned = {}
     local seen = {}
 
-    -- Ambil dari PlayerState.state.powers
     if type(PlayerState.state) == "table" and type(PlayerState.state.powers) == "table" then
         for _, pName in ipairs(PlayerState.state.powers) do
             if type(pName) == "string" and pName ~= "" and not seen[pName] then
@@ -65,7 +64,6 @@ local function getOwnedPowers()
         end
     end
 
-    -- Tambahkan power yang sedang aktif dipakai jika belum masuk daftar
     if type(PlayerState.state) == "table" and type(PlayerState.state.power) == "string" then
         local cur = PlayerState.state.power
         if cur ~= "" and not seen[cur] then
@@ -75,6 +73,23 @@ local function getOwnedPowers()
     end
 
     return owned
+end
+
+local function equipPower(powerName)
+    if type(powerName) ~= "string" or powerName == "" then return end
+    local activeSlot = 1
+    if type(Ui.ActiveSlot) == "function" then
+        local ok, slot = pcall(Ui.ActiveSlot)
+        if ok and tonumber(slot) then
+            activeSlot = tonumber(slot)
+        end
+    end
+
+    -- Tembak remote resmi SetLoadout (mendukung format number maupun string slot)
+    RequestRemote:FireServer("SetLoadout", activeSlot, powerName)
+    if type(Ui.Equip) == "function" then
+        pcall(Ui.Equip, powerName)
+    end
 end
 
 -- ==========================================
@@ -198,46 +213,44 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- 5. AUTO SKILL + AUTO SWAP POWER (COOLDOWN RESET)
+-- 5. AUTO SKILL + AUTO SWAP POWER (ANTI TUMPANG TINDIH)
 -- ==========================================
 task.spawn(function()
-    while task.wait(0.35) do
+    while task.wait(0.25) do
         if not getgenv().AutoSkill or currentPhase ~= "FARM" then continue end
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         if not (hum and hum.Health > 0) then continue end
 
         if currentTarget or getNearestRagdoll() then
-            -- Eksekusi Move 1, 2, 3 pada Power saat ini
+            -- Eksekusi Move 1, 2, 3 secara berurutan agar tidak tumpang tindih
             for slot = 1, 3 do
                 if currentPhase ~= "FARM" or not getgenv().AutoSkill then break end
-                task.spawn(function()
-                    pcall(function()
-                        Ui.PressSlot(slot, true)
-                        task.wait(0.15)
-                        Ui.PressSlot(slot, false)
-                    end)
+                pcall(function()
+                    Ui.PressSlot(slot, true)
                 end)
-                task.wait(0.15)
+                task.wait(0.16)
+                pcall(function()
+                    Ui.PressSlot(slot, false)
+                end)
+                task.wait(0.12)
             end
 
-            -- Jika AutoSwap aktif, ganti ke Power berikutnya untuk me-reset cooldown
+            -- Setelah Move 1-3 selesai, baru swap ke Power berikutnya untuk reset cooldown
             if getgenv().AutoSwap and currentPhase == "FARM" and getgenv().AutoSkill then
                 local ownedPowers = getOwnedPowers()
                 if #ownedPowers > 1 then
+                    task.wait(0.2) -- Jeda singkat agar animasi skill terakhir selesai sebelum ganti kit
                     swapIndex = (swapIndex % #ownedPowers) + 1
                     local nextPower = ownedPowers[swapIndex]
 
-                    -- Pastikan tidak memilih power yang sama persis jika sedang aktif
                     if type(PlayerState.state) == "table" and PlayerState.state.power == nextPower then
                         swapIndex = (swapIndex % #ownedPowers) + 1
                         nextPower = ownedPowers[swapIndex]
                     end
 
-                    if nextPower and type(Ui.Equip) == "function" then
-                        pcall(Ui.Equip, nextPower)
-                        task.wait(0.25) -- Jeda singkat agar server & kit selesai terpasang
-                    end
+                    equipPower(nextPower)
+                    task.wait(0.45) -- Jeda sinkronisasi server & kit baru sebelum lanjut spam skill
                 end
             end
         end
