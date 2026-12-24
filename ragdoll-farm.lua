@@ -1,9 +1,8 @@
 -- ==========================================
--- DEFEAT RAGDOLLS FOR POWERS! - FULL SCRIPT
+-- DEFEAT RAGDOLLS FOR POWERS! - V2 (FIXED)
 -- ==========================================
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local VirtualInputManager = game:GetService("VirtualInputManager")
 local TweenService = game:GetService("TweenService")
 local CoreGui = game:GetService("CoreGui")
 
@@ -14,35 +13,52 @@ local M1HitsRemote = Remotes:WaitForChild("M1Hits")
 local RequestRemote = Remotes:WaitForChild("Request")
 local ProgressRemote = Remotes:WaitForChild("Progress")
 
--- State Toggle (Default OFF saat UI pertama muncul)
+-- State Toggle
 getgenv().AutoKill = false
 getgenv().AutoSkill = false
 getgenv().AutoCollect = false
 
 -- ==========================================
--- 1. INSTANT AUTO COLLECT (COIN & GEM)
+-- 1. AUTO COLLECT (TIMING-SYNCED COIN & GEM)
 -- ==========================================
-if not getgenv()._RagdollCollectHooked then
-    getgenv()._RagdollCollectHooked = true
+if not getgenv()._RagdollCollectV2 then
+    getgenv()._RagdollCollectV2 = true
     ProgressRemote.OnClientEvent:Connect(function(eventType, data)
         if not getgenv().AutoCollect or type(data) ~= "table" then return end
 
         if eventType == "Drop" and type(data.coins) == "table" then
+            local now = workspace:GetServerTimeNow()
             local claimIds = {}
+            local maxWait = 0
+
             for _, coin in ipairs(data.coins) do
                 if type(coin.id) == "number" then
                     table.insert(claimIds, coin.id)
+                    if type(coin.landAt) == "number" then
+                        local diff = coin.landAt - now
+                        if diff > maxWait then
+                            maxWait = diff
+                        end
+                    end
                 end
             end
+
             if #claimIds > 0 then
-                task.defer(function()
-                    RequestRemote:FireServer("Claim", claimIds)
+                -- Tunggu sampai koin selesai animasi jatuh (landAt) agar lolos validasi server
+                task.delay(math.clamp(maxWait + 0.08, 0.1, 2.5), function()
+                    if getgenv().AutoCollect then
+                        RequestRemote:FireServer("Claim", claimIds)
+                    end
                 end)
             end
 
         elseif eventType == "GemDrop" and type(data.id) == "number" then
-            task.defer(function()
-                RequestRemote:FireServer("ClaimGem", data.id)
+            local now = workspace:GetServerTimeNow()
+            local waitTime = (type(data.landAt) == "number") and math.clamp((data.landAt - now) + 0.08, 0.1, 2.5) or 0.5
+            task.delay(waitTime, function()
+                if getgenv().AutoCollect then
+                    RequestRemote:FireServer("ClaimGem", data.id)
+                end
             end)
         end
     end)
@@ -96,29 +112,38 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- 3. AUTO SKILL (KEYBIND 1-4)
+-- 3. AUTO SKILL (MOBILE GUI SIGNAL + POWER)
 -- ==========================================
-task.spawn(function()
-    local skillKeys = {
-        Enum.KeyCode.One,
-        Enum.KeyCode.Two,
-        Enum.KeyCode.Three,
-        Enum.KeyCode.Four
-    }
-    local keyIdx = 1
+local function triggerMobileSkills()
+    local pgui = LocalPlayer:FindFirstChild("PlayerGui")
+    if not pgui then return end
 
-    while task.wait(0.6) do
+    -- Cari tombol skill yang muncul di layar mobile (TapPowers / Ability UI)
+    for _, obj in ipairs(pgui:GetDescendants()) do
+        if (obj:IsA("ImageButton") or obj:IsA("TextButton")) and obj.Visible then
+            local n = obj.Name:lower()
+            local pName = obj.Parent and obj.Parent.Name:lower() or ""
+            -- Filter khusus tombol skill/power (hindari tombol menu/shop/settings)
+            if n:find("skill") or n:find("power") or n:find("move") or n:find("ability")
+               or pName:find("power") or pName:find("skill") or pName:find("move") or pName:find("slot") then
+                if firesignal then
+                    pcall(firesignal, obj.MouseButton1Click)
+                    pcall(firesignal, obj.MouseButton1Down)
+                    pcall(firesignal, obj.Activated)
+                end
+            end
+        end
+    end
+end
+
+task.spawn(function()
+    while task.wait(0.5) do
         if not getgenv().AutoSkill then continue end
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         if not (hum and hum.Health > 0) then continue end
 
-        local key = skillKeys[keyIdx]
-        VirtualInputManager:SendKeyEvent(true, key, false, game)
-        task.wait(0.05)
-        VirtualInputManager:SendKeyEvent(false, key, false, game)
-
-        keyIdx = (keyIdx % #skillKeys) + 1
+        triggerMobileSkills()
     end
 end)
 
@@ -176,7 +201,7 @@ Title.Size = UDim2.new(1, -65, 1, 0)
 Title.Position = UDim2.fromOffset(12, 0)
 Title.BackgroundTransparency = 1
 Title.Font = Enum.Font.Code
-Title.Text = "RAGDOLL // FARM"
+Title.Text = "RAGDOLL // FARM V2"
 Title.TextColor3 = Color3.fromRGB(240, 240, 240)
 Title.TextSize = 13
 Title.TextXAlignment = Enum.TextXAlignment.Left
