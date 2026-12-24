@@ -1,5 +1,5 @@
 -- ==========================================
--- DEFEAT RAGDOLLS FOR POWERS! - V5 (FINAL)
+-- DEFEAT RAGDOLLS FOR POWERS! - V6 (CLEAN)
 -- ==========================================
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -15,7 +15,7 @@ local ProgressRemote = Remotes:WaitForChild("Progress")
 -- Ambil modul asli milik game (Fists untuk M1 & Ui untuk Universal Skill)
 local ClientFolder = LocalPlayer:WaitForChild("PlayerScripts"):WaitForChild("Client")
 local FistsModule = require(ClientFolder:WaitForChild("Fists"))
-local UiModule = require(ClientFolder:WaitForChild("Ui"))
+local Ui = require(ClientFolder:WaitForChild("Ui"))
 
 -- State Toggle
 getgenv().AutoFarm = false
@@ -94,6 +94,7 @@ task.spawn(function()
         if not (hum and hum.Health > 0) then continue end
 
         if currentTarget then
+            -- Panggil fungsi punch bawaan game (animasi, hitbox, dan remote M1Hits otomatis berjalan)
             pcall(FistsModule.Press)
             task.wait(0.05)
             pcall(FistsModule.Release)
@@ -102,7 +103,7 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- 3. UNIVERSAL AUTO SKILL (VIA CLIENT.UI.PRESSSLOT)
+-- 3. AUTO SKILL (UNIVERSAL VIA CLIENT.UI.PRESSSLOT)
 -- ==========================================
 task.spawn(function()
     while task.wait(0.35) do
@@ -115,9 +116,9 @@ task.spawn(function()
             for slot = 1, 3 do
                 task.spawn(function()
                     pcall(function()
-                        UiModule.PressSlot(slot, true)
+                        Ui.PressSlot(slot, true)
                         task.wait(0.15)
-                        UiModule.PressSlot(slot, false)
+                        Ui.PressSlot(slot, false)
                     end)
                 end)
                 task.wait(0.15)
@@ -129,8 +130,8 @@ end)
 -- ==========================================
 -- 4. AUTO COLLECT (COIN & GEM)
 -- ==========================================
-if not getgenv()._RagdollCollectV5 then
-    getgenv()._RagdollCollectV5 = true
+if not getgenv()._RagdollCollectV6 then
+    getgenv()._RagdollCollectV6 = true
     ProgressRemote.OnClientEvent:Connect(function(eventType, data)
         if not getgenv().AutoCollect or type(data) ~= "table" then return end
 
@@ -236,7 +237,7 @@ Title.Size = UDim2.new(1, -65, 1, 0)
 Title.Position = UDim2.fromOffset(12, 0)
 Title.BackgroundTransparency = 1
 Title.Font = Enum.Font.Code
-Title.Text = "RAGDOLL // FARM V5"
+Title.Text = "RAGDOLL // FARM V6"
 Title.TextColor3 = Color3.fromRGB(240, 240, 240)
 Title.TextSize = 13
 Title.TextXAlignment = Enum.TextXAlignment.Left
