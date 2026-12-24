@@ -1,8 +1,9 @@
 -- ==========================================
--- DEFEAT RAGDOLLS FOR POWERS! - V2 (FIXED)
+-- DEFEAT RAGDOLLS FOR POWERS! - V3 (FIXED)
 -- ==========================================
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local CoreGui = game:GetService("CoreGui")
 
@@ -14,94 +15,106 @@ local RequestRemote = Remotes:WaitForChild("Request")
 local ProgressRemote = Remotes:WaitForChild("Progress")
 
 -- State Toggle
-getgenv().AutoKill = false
+getgenv().AutoFarm = false
 getgenv().AutoSkill = false
 getgenv().AutoCollect = false
 
--- ==========================================
--- 1. AUTO COLLECT (TIMING-SYNCED COIN & GEM)
--- ==========================================
-if not getgenv()._RagdollCollectV2 then
-    getgenv()._RagdollCollectV2 = true
-    ProgressRemote.OnClientEvent:Connect(function(eventType, data)
-        if not getgenv().AutoCollect or type(data) ~= "table" then return end
-
-        if eventType == "Drop" and type(data.coins) == "table" then
-            local now = workspace:GetServerTimeNow()
-            local claimIds = {}
-            local maxWait = 0
-
-            for _, coin in ipairs(data.coins) do
-                if type(coin.id) == "number" then
-                    table.insert(claimIds, coin.id)
-                    if type(coin.landAt) == "number" then
-                        local diff = coin.landAt - now
-                        if diff > maxWait then
-                            maxWait = diff
-                        end
-                    end
-                end
-            end
-
-            if #claimIds > 0 then
-                -- Tunggu sampai koin selesai animasi jatuh (landAt) agar lolos validasi server
-                task.delay(math.clamp(maxWait + 0.08, 0.1, 2.5), function()
-                    if getgenv().AutoCollect then
-                        RequestRemote:FireServer("Claim", claimIds)
-                    end
-                end)
-            end
-
-        elseif eventType == "GemDrop" and type(data.id) == "number" then
-            local now = workspace:GetServerTimeNow()
-            local waitTime = (type(data.landAt) == "number") and math.clamp((data.landAt - now) + 0.08, 0.1, 2.5) or 0.5
-            task.delay(waitTime, function()
-                if getgenv().AutoCollect then
-                    RequestRemote:FireServer("ClaimGem", data.id)
-                end
-            end)
-        end
-    end)
-end
+local currentTarget = nil
 
 -- ==========================================
--- 2. AUTO KILL (REMOTE M1 + M1HITS)
+-- 1. CARI TARGET RAGDOLL TERDEKAT YANG HIDUP
 -- ==========================================
-local swingId = 1000
-local comboIndex = 1
-
-local function getValidTargets(maxTargets)
+local function getNearestRagdoll()
     local ragdolls = workspace:FindFirstChild("Ragdolls")
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
-    if not (ragdolls and root) then return {} end
+    if not (ragdolls and root) then return nil end
 
-    local targets = {}
+    local nearest = nil
+    local shortestDist = math.huge
+
     for _, npc in ipairs(ragdolls:GetChildren()) do
-        if #targets >= maxTargets then break end
         if npc:IsA("Model") and not npc:GetAttribute("KO") and not npc:GetAttribute("Dormant") and not npc:GetAttribute("Loose") then
             local hum = npc:FindFirstChildOfClass("Humanoid")
-            local hitPart = npc:FindFirstChild("UpperTorso") or npc:FindFirstChild("Torso") or npc:FindFirstChild("Head")
-            if hum and hum.Health > 0 and hitPart then
-                hitPart.CFrame = root.CFrame * CFrame.new(0, 0, -4)
-                table.insert(targets, {
-                    p = hitPart,
-                    r = math.random()
-                })
+            local targetPart = npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChild("UpperTorso") or npc:FindFirstChild("Torso")
+            if hum and hum.Health > 0 and targetPart then
+                local dist = (targetPart.Position - root.Position).Magnitude
+                if dist < shortestDist then
+                    shortestDist = dist
+                    nearest = npc
+                end
             end
         end
     end
-    return targets
+    return nearest
 end
 
-task.spawn(function()
-    while task.wait(0.18) do
-        if not getgenv().AutoKill then continue end
-        local char = LocalPlayer.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if not (hum and hum.Health > 0) then continue end
+-- ==========================================
+-- 2. TELEPORT CHARACTER KE RAGDOLL & AUTO KILL
+-- ==========================================
+-- Kunci posisi karakter tepat di belakang ragdoll agar tidak terpental
+RunService.Heartbeat:Connect(function()
+    if not getgenv().AutoFarm then
+        currentTarget = nil
+        return
+    end
 
-        local hitList = getValidTargets(5)
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not (root and hum and hum.Health > 0) then return end
+
+    if not currentTarget or not currentTarget.Parent or currentTarget:GetAttribute("KO") then
+        currentTarget = getNearestRagdoll()
+    else
+        local tHum = currentTarget:FindFirstChildOfClass("Humanoid")
+        if not tHum or tHum.Health <= 0 then
+            currentTarget = getNearestRagdoll()
+        end
+    end
+
+    if currentTarget then
+        local tPart = currentTarget:FindFirstChild("HumanoidRootPart") or currentTarget:FindFirstChild("UpperTorso") or currentTarget:FindFirstChild("Torso")
+        if tPart then
+            -- Posisikan karakter 3.5 stud di belakang ragdoll & menghadap ke ragdoll
+            local targetPos = tPart.Position
+            local offsetPos = targetPos - (tPart.CFrame.LookVector * 3.5)
+            root.CFrame = CFrame.lookAt(Vector3.new(offsetPos.X, targetPos.Y, offsetPos.Z), targetPos)
+            root.AssemblyLinearVelocity = Vector3.zero
+        end
+    end
+end)
+
+-- Loop serangan M1 + M1Hits ke semua ragdoll dalam jangkauan karakter
+task.spawn(function()
+    local swingId = 1000
+    local comboIndex = 1
+
+    while task.wait(0.18) do
+        if not getgenv().AutoFarm then continue end
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local ragdolls = workspace:FindFirstChild("Ragdolls")
+        if not (root and hum and hum.Health > 0 and ragdolls) then continue end
+
+        local hitList = {}
+        for _, npc in ipairs(ragdolls:GetChildren()) do
+            if #hitList >= 5 then break end
+            if npc:IsA("Model") and not npc:GetAttribute("KO") and not npc:GetAttribute("Dormant") then
+                local nHum = npc:FindFirstChildOfClass("Humanoid")
+                local hitPart = npc:FindFirstChild("UpperTorso") or npc:FindFirstChild("Torso") or npc:FindFirstChild("Head")
+                if nHum and nHum.Health > 0 and hitPart then
+                    if (hitPart.Position - root.Position).Magnitude <= 14 then
+                        table.insert(hitList, {
+                            p = hitPart,
+                            r = math.random()
+                        })
+                    end
+                end
+            end
+        end
+
         if #hitList > 0 then
             swingId = swingId + 1
             M1Remote:FireServer(comboIndex, swingId)
@@ -112,43 +125,102 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- 3. AUTO SKILL (MOBILE GUI SIGNAL + POWER)
+-- 3. AUTO SKILL (MOBILE TOUCHBUTTONS MOVE1-4)
 -- ==========================================
-local function triggerMobileSkills()
+local function triggerMobileMoves()
     local pgui = LocalPlayer:FindFirstChild("PlayerGui")
-    if not pgui then return end
+    local touchGui = pgui and pgui:FindFirstChild("TouchButtons")
+    if not touchGui then return end
 
-    -- Cari tombol skill yang muncul di layar mobile (TapPowers / Ability UI)
-    for _, obj in ipairs(pgui:GetDescendants()) do
-        if (obj:IsA("ImageButton") or obj:IsA("TextButton")) and obj.Visible then
-            local n = obj.Name:lower()
-            local pName = obj.Parent and obj.Parent.Name:lower() or ""
-            -- Filter khusus tombol skill/power (hindari tombol menu/shop/settings)
-            if n:find("skill") or n:find("power") or n:find("move") or n:find("ability")
-               or pName:find("power") or pName:find("skill") or pName:find("move") or pName:find("slot") then
-                if firesignal then
-                    pcall(firesignal, obj.MouseButton1Click)
-                    pcall(firesignal, obj.MouseButton1Down)
-                    pcall(firesignal, obj.Activated)
-                end
+    for _, moveName in ipairs({"MOVE1", "MOVE2", "MOVE3", "MOVE4"}) do
+        local btn = touchGui:FindFirstChild(moveName, true)
+        if btn and btn:IsA("GuiButton") and btn.Visible then
+            -- Cek apakah skill sedang cooldown (biasanya ada TextLabel "Seconds" yang tidak kosong)
+            local secLabel = btn:FindFirstChild("Seconds")
+            local isCooldown = secLabel and secLabel:IsA("TextLabel") and secLabel.Text ~= ""
+            if not isCooldown and firesignal then
+                pcall(firesignal, btn.MouseButton1Down)
+                task.wait(0.03)
+                pcall(firesignal, btn.Activated)
+                pcall(firesignal, btn.MouseButton1Up)
             end
         end
     end
 end
 
 task.spawn(function()
-    while task.wait(0.5) do
+    while task.wait(0.45) do
         if not getgenv().AutoSkill then continue end
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         if not (hum and hum.Health > 0) then continue end
 
-        triggerMobileSkills()
+        -- Hanya spam skill kalau ada ragdoll di dekat kita
+        if currentTarget or getNearestRagdoll() then
+            triggerMobileMoves()
+        end
     end
 end)
 
 -- ==========================================
--- 4. MONOCHROME MOBILE UI
+-- 4. AUTO COLLECT (COIN & GEM + SNAP)
+-- ==========================================
+if not getgenv()._RagdollCollectV3 then
+    getgenv()._RagdollCollectV3 = true
+    ProgressRemote.OnClientEvent:Connect(function(eventType, data)
+        if not getgenv().AutoCollect or type(data) ~= "table" then return end
+
+        if eventType == "Drop" and type(data.coins) == "table" then
+            local now = workspace:GetServerTimeNow()
+            local claimIds = {}
+            local maxWait = 0
+            local dropPos = nil
+
+            for _, coin in ipairs(data.coins) do
+                if type(coin.id) == "number" then
+                    table.insert(claimIds, coin.id)
+                    if typeof(coin.at) == "Vector3" then
+                        dropPos = coin.at
+                    end
+                    if type(coin.landAt) == "number" then
+                        local diff = coin.landAt - now
+                        if diff > maxWait then maxWait = diff end
+                    end
+                end
+            end
+
+            if #claimIds > 0 then
+                task.delay(math.clamp(maxWait + 0.05, 0.1, 2.0), function()
+                    if not getgenv().AutoCollect then return end
+                    local char = LocalPlayer.Character
+                    local root = char and char:FindFirstChild("HumanoidRootPart")
+                    -- Jika AutoFarm mati dan koin jatuh agak jauh, snap sebentar ke titik koin
+                    if root and dropPos and (root.Position - dropPos).Magnitude > 12 then
+                        local oldCF = root.CFrame
+                        root.CFrame = CFrame.new(dropPos + Vector3.new(0, 2, 0))
+                        task.wait(0.05)
+                        RequestRemote:FireServer("Claim", claimIds)
+                        root.CFrame = oldCF
+                    else
+                        RequestRemote:FireServer("Claim", claimIds)
+                    end
+                end)
+            end
+
+        elseif eventType == "GemDrop" and type(data.id) == "number" then
+            local now = workspace:GetServerTimeNow()
+            local waitTime = (type(data.landAt) == "number") and math.clamp((data.landAt - now) + 0.05, 0.1, 2.0) or 0.4
+            task.delay(waitTime, function()
+                if getgenv().AutoCollect then
+                    RequestRemote:FireServer("ClaimGem", data.id)
+                end
+            end)
+        end
+    end)
+end
+
+-- ==========================================
+-- 5. MONOCHROME MOBILE UI
 -- ==========================================
 local targetParent = (gethui and gethui()) or CoreGui
 local existing = targetParent:FindFirstChild("RagdollMonochromeUI")
@@ -201,7 +273,7 @@ Title.Size = UDim2.new(1, -65, 1, 0)
 Title.Position = UDim2.fromOffset(12, 0)
 Title.BackgroundTransparency = 1
 Title.Font = Enum.Font.Code
-Title.Text = "RAGDOLL // FARM V2"
+Title.Text = "RAGDOLL // FARM V3"
 Title.TextColor3 = Color3.fromRGB(240, 240, 240)
 Title.TextSize = 13
 Title.TextXAlignment = Enum.TextXAlignment.Left
@@ -317,8 +389,8 @@ local function createToggle(labelText, envKey)
     end)
 end
 
-createToggle("AUTO KILL (M1)", "AutoKill")
-createToggle("AUTO SKILL", "AutoSkill")
+createToggle("AUTO FARM (TP + M1)", "AutoFarm")
+createToggle("AUTO SKILL (MOVE 1-4)", "AutoSkill")
 createToggle("AUTO COLLECT", "AutoCollect")
 
 local minimized = false
@@ -332,7 +404,7 @@ MinBtn.MouseButton1Click:Connect(function()
 end)
 
 CloseBtn.MouseButton1Click:Connect(function()
-    getgenv().AutoKill = false
+    getgenv().AutoFarm = false
     getgenv().AutoSkill = false
     getgenv().AutoCollect = false
     ScreenGui:Destroy()
