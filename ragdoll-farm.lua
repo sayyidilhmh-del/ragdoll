@@ -1,5 +1,5 @@
 -- ==========================================
--- DEFEAT RAGDOLLS FOR POWERS! - V4 (CLEAN)
+-- DEFEAT RAGDOLLS FOR POWERS! - V6 (CLEAN)
 -- ==========================================
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -12,9 +12,10 @@ local Remotes = ReplicatedStorage:WaitForChild("Remotes")
 local RequestRemote = Remotes:WaitForChild("Request")
 local ProgressRemote = Remotes:WaitForChild("Progress")
 
--- Ambil modul Fists asli milik game untuk M1 murni
+-- Ambil modul asli milik game (Fists untuk M1 & Ui untuk Universal Skill)
 local ClientFolder = LocalPlayer:WaitForChild("PlayerScripts"):WaitForChild("Client")
 local FistsModule = require(ClientFolder:WaitForChild("Fists"))
+local Ui = require(ClientFolder:WaitForChild("Ui"))
 
 -- State Toggle
 getgenv().AutoFarm = false
@@ -102,37 +103,26 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- 3. AUTO SKILL (KHUSUS TOUCHBUTTONS MOVE1-4)
+-- 3. AUTO SKILL (UNIVERSAL VIA CLIENT.UI.PRESSSLOT)
 -- ==========================================
-local function triggerMobileMoves()
-    local pgui = LocalPlayer:FindFirstChild("PlayerGui")
-    local touchGui = pgui and pgui:FindFirstChild("TouchButtons")
-    if not touchGui then return end
-
-    for _, moveName in ipairs({"MOVE1", "MOVE2", "MOVE3", "MOVE4"}) do
-        local btn = touchGui:FindFirstChild(moveName, true)
-        if btn and btn:IsA("GuiButton") and btn.Visible then
-            local secLabel = btn:FindFirstChild("Seconds")
-            local isCooldown = secLabel and secLabel:IsA("TextLabel") and secLabel.Text ~= ""
-            if not isCooldown and firesignal then
-                pcall(firesignal, btn.MouseButton1Down)
-                task.wait(0.03)
-                pcall(firesignal, btn.Activated)
-                pcall(firesignal, btn.MouseButton1Up)
-            end
-        end
-    end
-end
-
 task.spawn(function()
-    while task.wait(0.45) do
+    while task.wait(0.35) do
         if not getgenv().AutoSkill then continue end
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         if not (hum and hum.Health > 0) then continue end
 
         if currentTarget or getNearestRagdoll() then
-            triggerMobileMoves()
+            for slot = 1, 3 do
+                task.spawn(function()
+                    pcall(function()
+                        Ui.PressSlot(slot, true)
+                        task.wait(0.15)
+                        Ui.PressSlot(slot, false)
+                    end)
+                end)
+                task.wait(0.15)
+            end
         end
     end
 end)
@@ -140,8 +130,8 @@ end)
 -- ==========================================
 -- 4. AUTO COLLECT (COIN & GEM)
 -- ==========================================
-if not getgenv()._RagdollCollectV4 then
-    getgenv()._RagdollCollectV4 = true
+if not getgenv()._RagdollCollectV6 then
+    getgenv()._RagdollCollectV6 = true
     ProgressRemote.OnClientEvent:Connect(function(eventType, data)
         if not getgenv().AutoCollect or type(data) ~= "table" then return end
 
@@ -247,7 +237,7 @@ Title.Size = UDim2.new(1, -65, 1, 0)
 Title.Position = UDim2.fromOffset(12, 0)
 Title.BackgroundTransparency = 1
 Title.Font = Enum.Font.Code
-Title.Text = "RAGDOLL // FARM V4"
+Title.Text = "RAGDOLL // FARM V6"
 Title.TextColor3 = Color3.fromRGB(240, 240, 240)
 Title.TextSize = 13
 Title.TextXAlignment = Enum.TextXAlignment.Left
@@ -364,7 +354,7 @@ local function createToggle(labelText, envKey)
 end
 
 createToggle("AUTO FARM (TP + M1)", "AutoFarm")
-createToggle("AUTO SKILL (MOVE 1-4)", "AutoSkill")
+createToggle("AUTO SKILL (MOVE 1-3)", "AutoSkill")
 createToggle("AUTO COLLECT", "AutoCollect")
 
 local minimized = false
