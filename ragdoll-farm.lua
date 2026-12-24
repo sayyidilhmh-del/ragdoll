@@ -1,5 +1,5 @@
 -- ==========================================
--- DEFEAT RAGDOLLS FOR POWERS! - V6 (30s FARM / 15s LOOT)
+-- DEFEAT RAGDOLLS FOR POWERS! - V7 (AUTO-SWAP + FARM + LOOT)
 -- ==========================================
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -13,14 +13,16 @@ local Remotes = ReplicatedStorage:WaitForChild("Remotes")
 local RequestRemote = Remotes:WaitForChild("Request")
 local ProgressRemote = Remotes:WaitForChild("Progress")
 
--- Ambil modul asli milik game (Fists untuk M1 & Ui untuk Universal Skill)
+-- Ambil modul asli milik game
 local ClientFolder = LocalPlayer:WaitForChild("PlayerScripts"):WaitForChild("Client")
 local FistsModule = require(ClientFolder:WaitForChild("Fists"))
 local Ui = require(ClientFolder:WaitForChild("Ui"))
+local PlayerState = require(ClientFolder:WaitForChild("PlayerState"))
 
 -- State Toggle
 getgenv().AutoFarm = false
 getgenv().AutoSkill = false
+getgenv().AutoSwap = false
 getgenv().AutoCollect = false
 getgenv().AntiAFK = true
 
@@ -31,15 +33,52 @@ local LOOT_MAX_DURATION = 15
 -- State Machine ("FARM" | "LOOT")
 local currentPhase = "FARM"
 local currentTarget = nil
-local pendingCoins = {} -- { id = number, at = Vector3?, landAt = number }
-local pendingGems = {}  -- { id = number, at = Vector3?, landAt = number }
+local pendingCoins = {}
+local pendingGems = {}
+local swapIndex = 1
 
 local function hasPendingLoot()
     return (#pendingCoins > 0) or (#pendingGems > 0)
 end
 
 -- ==========================================
--- 1. CARI RAGDOLL TERDEKAT (TANPA BRING/SUMMON)
+-- 1. SCAN OWNED POWERS (HANYA POWER YANG DIMILIKI)
+-- ==========================================
+local function getOwnedPowers()
+    local owned = {}
+    local seen = {}
+
+    -- Ambil dari PlayerState.state.powers
+    if type(PlayerState.state) == "table" and type(PlayerState.state.powers) == "table" then
+        for _, pName in ipairs(PlayerState.state.powers) do
+            if type(pName) == "string" and pName ~= "" and not seen[pName] then
+                local isOwned = true
+                if type(PlayerState.Owns) == "function" then
+                    local ok, res = pcall(PlayerState.Owns, pName)
+                    if ok then isOwned = (res == true) end
+                end
+                if isOwned then
+                    seen[pName] = true
+                    table.insert(owned, pName)
+                end
+            end
+        end
+    end
+
+    -- Tambahkan power yang sedang aktif dipakai jika belum masuk daftar
+    if type(PlayerState.state) == "table" and type(PlayerState.state.power) == "string" then
+        local cur = PlayerState.state.power
+        if cur ~= "" and not seen[cur] then
+            seen[cur] = true
+            table.insert(owned, cur)
+        end
+    end
+
+    return owned
+end
+
+-- ==========================================
+-- 2. CARI RAGDOLL TERDEKAT (TANPA BRING/SUMMON)
 -- ==========================================
 local function getNearestRagdoll()
     local ragdolls = workspace:FindFirstChild("Ragdolls")
@@ -67,11 +106,10 @@ local function getNearestRagdoll()
 end
 
 -- ==========================================
--- 2. STATE MACHINE CONTROLLER (30s FARM / 15s LOOT)
+-- 3. STATE MACHINE CONTROLLER (30s FARM / 15s LOOT)
 -- ==========================================
 task.spawn(function()
     while task.wait(0.2) do
-        -- Jika AutoFarm atau AutoCollect salah satunya mati, kunci ke mode masing-masing
         if not getgenv().AutoCollect then
             currentPhase = "FARM"
             continue
@@ -91,7 +129,7 @@ task.spawn(function()
 
         if not (getgenv().AutoFarm and getgenv().AutoCollect) then continue end
 
-        -- FASE 2: LOOTING (MAKSIMAL 15 DETIK, LANGSUNG KELUAR JIKA KOIN HABIS)
+        -- FASE 2: LOOTING (MAKSIMAL 15 DETIK, LANGSUNG KELUAR JIKA HABIS)
         if hasPendingLoot() then
             currentPhase = "LOOT"
             currentTarget = nil
@@ -100,20 +138,18 @@ task.spawn(function()
             while (os.clock() - lootStart) < LOOT_MAX_DURATION do
                 if not (getgenv().AutoFarm and getgenv().AutoCollect) then break end
                 if not hasPendingLoot() then
-                    -- Kurang dari 15 detik dan semua koin/gem sudah habis -> langsung kembali farming
                     break
                 end
                 task.wait(0.1)
             end
 
-            -- Setelah 15 detik (baik masih sisa maupun sudah habis) -> paksa kembali ke FARM 30 detik
             currentPhase = "FARM"
         end
     end
 end)
 
 -- ==========================================
--- 3. AUTO FARM: MOVEMENT + FISTS.PRESS() (AKTIF SAAT FASE FARM)
+-- 4. AUTO FARM: MOVEMENT + FISTS.PRESS()
 -- ==========================================
 RunService.Heartbeat:Connect(function()
     if not getgenv().AutoFarm or currentPhase ~= "FARM" then
@@ -162,7 +198,7 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- 4. AUTO SKILL (UNIVERSAL VIA CLIENT.UI.PRESSSLOT)
+-- 5. AUTO SKILL + AUTO SWAP POWER (COOLDOWN RESET)
 -- ==========================================
 task.spawn(function()
     while task.wait(0.35) do
@@ -172,8 +208,9 @@ task.spawn(function()
         if not (hum and hum.Health > 0) then continue end
 
         if currentTarget or getNearestRagdoll() then
+            -- Eksekusi Move 1, 2, 3 pada Power saat ini
             for slot = 1, 3 do
-                if currentPhase ~= "FARM" then break end
+                if currentPhase ~= "FARM" or not getgenv().AutoSkill then break end
                 task.spawn(function()
                     pcall(function()
                         Ui.PressSlot(slot, true)
@@ -183,15 +220,35 @@ task.spawn(function()
                 end)
                 task.wait(0.15)
             end
+
+            -- Jika AutoSwap aktif, ganti ke Power berikutnya untuk me-reset cooldown
+            if getgenv().AutoSwap and currentPhase == "FARM" and getgenv().AutoSkill then
+                local ownedPowers = getOwnedPowers()
+                if #ownedPowers > 1 then
+                    swapIndex = (swapIndex % #ownedPowers) + 1
+                    local nextPower = ownedPowers[swapIndex]
+
+                    -- Pastikan tidak memilih power yang sama persis jika sedang aktif
+                    if type(PlayerState.state) == "table" and PlayerState.state.power == nextPower then
+                        swapIndex = (swapIndex % #ownedPowers) + 1
+                        nextPower = ownedPowers[swapIndex]
+                    end
+
+                    if nextPower and type(Ui.Equip) == "function" then
+                        pcall(Ui.Equip, nextPower)
+                        task.wait(0.25) -- Jeda singkat agar server & kit selesai terpasang
+                    end
+                end
+            end
         end
     end
 end)
 
 -- ==========================================
--- 5. AUTO COLLECT QUEUE & WORKER (AKTIF SAAT FASE LOOT)
+-- 6. AUTO COLLECT QUEUE & WORKER (AKTIF SAAT FASE LOOT)
 -- ==========================================
-if not getgenv()._RagdollCollectV6 then
-    getgenv()._RagdollCollectV6 = true
+if not getgenv()._RagdollCollectV7 then
+    getgenv()._RagdollCollectV7 = true
     ProgressRemote.OnClientEvent:Connect(function(eventType, data)
         if not getgenv().AutoCollect or type(data) ~= "table" then return end
         local now = workspace:GetServerTimeNow()
@@ -238,7 +295,6 @@ task.spawn(function()
 
         local now = workspace:GetServerTimeNow()
 
-        -- 1. Proses antrean Coin (dikelompokkan per radius 14 stud)
         if #pendingCoins > 0 then
             local first = table.remove(pendingCoins, 1)
             if first.landAt > now then
@@ -262,7 +318,6 @@ task.spawn(function()
                 RequestRemote:FireServer("Claim", batchIds)
             end)
 
-        -- 2. Proses antrean Gem
         elseif #pendingGems > 0 then
             local gem = table.remove(pendingGems, 1)
             if gem.landAt > now then
@@ -277,10 +332,10 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- 6. ANTI-AFK (PREVENT 20-MINUTE IDLE KICK)
+-- 7. ANTI-AFK (PREVENT 20-MINUTE IDLE KICK)
 -- ==========================================
-if not getgenv()._RagdollAntiAFKV6 then
-    getgenv()._RagdollAntiAFKV6 = true
+if not getgenv()._RagdollAntiAFKV7 then
+    getgenv()._RagdollAntiAFKV7 = true
     LocalPlayer.Idled:Connect(function()
         if not getgenv().AntiAFK then return end
         pcall(function()
@@ -291,7 +346,7 @@ if not getgenv()._RagdollAntiAFKV6 then
 end
 
 -- ==========================================
--- 7. MONOCHROME MOBILE UI
+-- 8. MONOCHROME MOBILE UI
 -- ==========================================
 local targetParent = (gethui and gethui()) or CoreGui
 local existing = targetParent:FindFirstChild("RagdollMonochromeUI")
@@ -303,13 +358,13 @@ ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 ScreenGui.Parent = targetParent
 
-local EXPANDED_SIZE = UDim2.fromOffset(230, 245)
+local EXPANDED_SIZE = UDim2.fromOffset(230, 295)
 local MINIMIZED_SIZE = UDim2.fromOffset(230, 34)
 
 local MainFrame = Instance.new("Frame")
 MainFrame.Name = "MainFrame"
 MainFrame.Size = EXPANDED_SIZE
-MainFrame.Position = UDim2.new(0.5, -115, 0.25, 0)
+MainFrame.Position = UDim2.new(0.5, -115, 0.22, 0)
 MainFrame.BackgroundColor3 = Color3.fromRGB(14, 14, 16)
 MainFrame.BorderSizePixel = 0
 MainFrame.Active = true
@@ -347,7 +402,7 @@ Title.Size = UDim2.new(1, -65, 1, 0)
 Title.Position = UDim2.fromOffset(12, 0)
 Title.BackgroundTransparency = 1
 Title.Font = Enum.Font.Code
-Title.Text = "RAGDOLL // FARM V6"
+Title.Text = "RAGDOLL // FARM V7"
 Title.TextColor3 = Color3.fromRGB(240, 240, 240)
 Title.TextSize = 13
 Title.TextXAlignment = Enum.TextXAlignment.Left
@@ -469,6 +524,7 @@ end
 
 createToggle("AUTO FARM (TP + M1)", "AutoFarm")
 createToggle("AUTO SKILL (MOVE 1-3)", "AutoSkill")
+createToggle("AUTO SWAP POWERS", "AutoSwap")
 createToggle("AUTO COLLECT", "AutoCollect")
 createToggle("ANTI AFK", "AntiAFK")
 
@@ -485,6 +541,7 @@ end)
 CloseBtn.MouseButton1Click:Connect(function()
     getgenv().AutoFarm = false
     getgenv().AutoSkill = false
+    getgenv().AutoSwap = false
     getgenv().AutoCollect = false
     getgenv().AntiAFK = false
     table.clear(pendingCoins)
