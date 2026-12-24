@@ -1,5 +1,5 @@
 -- ==========================================
--- DEFEAT RAGDOLLS FOR POWERS! - V3 (FIXED)
+-- DEFEAT RAGDOLLS FOR POWERS! - V4 (CLEAN)
 -- ==========================================
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -9,10 +9,12 @@ local CoreGui = game:GetService("CoreGui")
 
 local LocalPlayer = Players.LocalPlayer
 local Remotes = ReplicatedStorage:WaitForChild("Remotes")
-local M1Remote = Remotes:WaitForChild("M1")
-local M1HitsRemote = Remotes:WaitForChild("M1Hits")
 local RequestRemote = Remotes:WaitForChild("Request")
 local ProgressRemote = Remotes:WaitForChild("Progress")
+
+-- Ambil modul Fists asli milik game untuk M1 murni
+local ClientFolder = LocalPlayer:WaitForChild("PlayerScripts"):WaitForChild("Client")
+local FistsModule = require(ClientFolder:WaitForChild("Fists"))
 
 -- State Toggle
 getgenv().AutoFarm = false
@@ -22,7 +24,7 @@ getgenv().AutoCollect = false
 local currentTarget = nil
 
 -- ==========================================
--- 1. CARI TARGET RAGDOLL TERDEKAT YANG HIDUP
+-- 1. CARI RAGDOLL TERDEKAT (TANPA BRING/SUMMON)
 -- ==========================================
 local function getNearestRagdoll()
     local ragdolls = workspace:FindFirstChild("Ragdolls")
@@ -50,9 +52,8 @@ local function getNearestRagdoll()
 end
 
 -- ==========================================
--- 2. TELEPORT CHARACTER KE RAGDOLL & AUTO KILL
+-- 2. AUTO FARM: KARAKTER PINDAH KE RAGDOLL + FISTS.PRESS()
 -- ==========================================
--- Kunci posisi karakter tepat di belakang ragdoll agar tidak terpental
 RunService.Heartbeat:Connect(function()
     if not getgenv().AutoFarm then
         currentTarget = nil
@@ -76,7 +77,6 @@ RunService.Heartbeat:Connect(function()
     if currentTarget then
         local tPart = currentTarget:FindFirstChild("HumanoidRootPart") or currentTarget:FindFirstChild("UpperTorso") or currentTarget:FindFirstChild("Torso")
         if tPart then
-            -- Posisikan karakter 3.5 stud di belakang ragdoll & menghadap ke ragdoll
             local targetPos = tPart.Position
             local offsetPos = targetPos - (tPart.CFrame.LookVector * 3.5)
             root.CFrame = CFrame.lookAt(Vector3.new(offsetPos.X, targetPos.Y, offsetPos.Z), targetPos)
@@ -85,47 +85,24 @@ RunService.Heartbeat:Connect(function()
     end
 end)
 
--- Loop serangan M1 + M1Hits ke semua ragdoll dalam jangkauan karakter
 task.spawn(function()
-    local swingId = 1000
-    local comboIndex = 1
-
-    while task.wait(0.18) do
+    while task.wait(0.15) do
         if not getgenv().AutoFarm then continue end
         local char = LocalPlayer.Character
-        local root = char and char:FindFirstChild("HumanoidRootPart")
         local hum = char and char:FindFirstChildOfClass("Humanoid")
-        local ragdolls = workspace:FindFirstChild("Ragdolls")
-        if not (root and hum and hum.Health > 0 and ragdolls) then continue end
+        if not (hum and hum.Health > 0) then continue end
 
-        local hitList = {}
-        for _, npc in ipairs(ragdolls:GetChildren()) do
-            if #hitList >= 5 then break end
-            if npc:IsA("Model") and not npc:GetAttribute("KO") and not npc:GetAttribute("Dormant") then
-                local nHum = npc:FindFirstChildOfClass("Humanoid")
-                local hitPart = npc:FindFirstChild("UpperTorso") or npc:FindFirstChild("Torso") or npc:FindFirstChild("Head")
-                if nHum and nHum.Health > 0 and hitPart then
-                    if (hitPart.Position - root.Position).Magnitude <= 14 then
-                        table.insert(hitList, {
-                            p = hitPart,
-                            r = math.random()
-                        })
-                    end
-                end
-            end
-        end
-
-        if #hitList > 0 then
-            swingId = swingId + 1
-            M1Remote:FireServer(comboIndex, swingId)
-            M1HitsRemote:FireServer(swingId, hitList)
-            comboIndex = (comboIndex % 4) + 1
+        if currentTarget then
+            -- Panggil fungsi punch bawaan game (animasi, hitbox, dan remote M1Hits otomatis berjalan)
+            pcall(FistsModule.Press)
+            task.wait(0.05)
+            pcall(FistsModule.Release)
         end
     end
 end)
 
 -- ==========================================
--- 3. AUTO SKILL (MOBILE TOUCHBUTTONS MOVE1-4)
+-- 3. AUTO SKILL (KHUSUS TOUCHBUTTONS MOVE1-4)
 -- ==========================================
 local function triggerMobileMoves()
     local pgui = LocalPlayer:FindFirstChild("PlayerGui")
@@ -135,7 +112,6 @@ local function triggerMobileMoves()
     for _, moveName in ipairs({"MOVE1", "MOVE2", "MOVE3", "MOVE4"}) do
         local btn = touchGui:FindFirstChild(moveName, true)
         if btn and btn:IsA("GuiButton") and btn.Visible then
-            -- Cek apakah skill sedang cooldown (biasanya ada TextLabel "Seconds" yang tidak kosong)
             local secLabel = btn:FindFirstChild("Seconds")
             local isCooldown = secLabel and secLabel:IsA("TextLabel") and secLabel.Text ~= ""
             if not isCooldown and firesignal then
@@ -155,7 +131,6 @@ task.spawn(function()
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         if not (hum and hum.Health > 0) then continue end
 
-        -- Hanya spam skill kalau ada ragdoll di dekat kita
         if currentTarget or getNearestRagdoll() then
             triggerMobileMoves()
         end
@@ -163,10 +138,10 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- 4. AUTO COLLECT (COIN & GEM + SNAP)
+-- 4. AUTO COLLECT (COIN & GEM)
 -- ==========================================
-if not getgenv()._RagdollCollectV3 then
-    getgenv()._RagdollCollectV3 = true
+if not getgenv()._RagdollCollectV4 then
+    getgenv()._RagdollCollectV4 = true
     ProgressRemote.OnClientEvent:Connect(function(eventType, data)
         if not getgenv().AutoCollect or type(data) ~= "table" then return end
 
@@ -194,7 +169,6 @@ if not getgenv()._RagdollCollectV3 then
                     if not getgenv().AutoCollect then return end
                     local char = LocalPlayer.Character
                     local root = char and char:FindFirstChild("HumanoidRootPart")
-                    -- Jika AutoFarm mati dan koin jatuh agak jauh, snap sebentar ke titik koin
                     if root and dropPos and (root.Position - dropPos).Magnitude > 12 then
                         local oldCF = root.CFrame
                         root.CFrame = CFrame.new(dropPos + Vector3.new(0, 2, 0))
@@ -273,7 +247,7 @@ Title.Size = UDim2.new(1, -65, 1, 0)
 Title.Position = UDim2.fromOffset(12, 0)
 Title.BackgroundTransparency = 1
 Title.Font = Enum.Font.Code
-Title.Text = "RAGDOLL // FARM V3"
+Title.Text = "RAGDOLL // FARM V4"
 Title.TextColor3 = Color3.fromRGB(240, 240, 240)
 Title.TextSize = 13
 Title.TextXAlignment = Enum.TextXAlignment.Left
